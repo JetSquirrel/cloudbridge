@@ -763,19 +763,26 @@ pub(crate) fn get_all_accounts_of(conn: &Connection) -> Result<Vec<CloudAccount>
 
 /// Delete cloud account
 pub fn delete_account(account_id: &str) -> Result<()> {
-    let db = get_connection()?;
-    let conn = connection_of(&db);
+    {
+        let mut db = get_connection()?;
+        let conn = db
+            .as_mut()
+            .expect("get_connection refused an empty connection");
 
-    // Dependants first: nothing references cloud_accounts through a foreign
-    // key any more, so the order is ours to keep.
-    conn.execute(
-        "DELETE FROM budgets WHERE account_id = ?",
-        params![account_id],
-    )?;
-    conn.execute(
-        "DELETE FROM cloud_accounts WHERE id = ?",
-        params![account_id],
-    )?;
+        // Dependants first, in one transaction: nothing references
+        // cloud_accounts through a foreign key any more, so the order and
+        // atomicity are ours to keep.
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM budgets WHERE account_id = ?",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM cloud_accounts WHERE id = ?",
+            params![account_id],
+        )?;
+        tx.commit()?;
+    }
 
     // Remove secrets from OS keyring as well
     if let Err(e) = secret_store::delete_account_secrets(account_id) {
@@ -976,10 +983,15 @@ pub fn get_all_budget_statuses() -> Result<Vec<BudgetStatus>> {
 
     let mut statuses = Vec::new();
     for budget in budgets {
-        let account = accounts
-            .iter()
-            .find(|a| a.id == budget.account_id)
-            .ok_or_else(|| anyhow::anyhow!("Account not found"))?;
+        let Some(account) = accounts.iter().find(|a| a.id == budget.account_id) else {
+            // An account skipped because its source is unknown in this build
+            // (or an orphaned row) must not fail the entire budgets list.
+            tracing::warn!(
+                "Skipping budget for account {}: account not found",
+                budget.account_id
+            );
+            continue;
+        };
         statuses.push(budget_status_of(
             &budget,
             account,

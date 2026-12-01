@@ -266,11 +266,17 @@ fn download(url: &str) -> Result<Vec<u8>> {
     }
 }
 
+/// Upper bound on the scanner archive download.
+const DOWNLOAD_LIMIT: u64 = 256 * 1024 * 1024;
+
 fn download_once(agent: &ureq::Agent, url: &str) -> std::result::Result<Vec<u8>, ureq::Error> {
-    let mut response = agent.get(url).call()?;
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut response.body_mut().as_reader(), &mut bytes)?;
-    Ok(bytes)
+    agent
+        .get(url)
+        .call()?
+        .body_mut()
+        .with_config()
+        .limit(DOWNLOAD_LIMIT)
+        .read_to_vec()
 }
 
 /// A refusal (a missing asset, say) will not change on a retry; a dropped

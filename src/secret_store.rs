@@ -81,7 +81,8 @@ pub fn get_account_secrets(account_id: &str) -> Result<Option<(String, String)>>
 fn read_combined(account_id: &str) -> Result<Option<(String, String)>> {
     let password = match entry(account_id)?.get_password() {
         Ok(password) => password,
-        Err(_) => return Ok(None),
+        Err(keyring::Error::NoEntry) => return Ok(None),
+        Err(e) => return Err(e.into()),
     };
 
     let value: serde_json::Value = serde_json::from_str(&password)?;
@@ -103,7 +104,8 @@ fn read_legacy(account_id: &str) -> Result<Option<(String, String)>> {
             }
             Ok(Some((ak, sk)))
         }
-        _ => Ok(None),
+        (Err(keyring::Error::NoEntry), _) | (_, Err(keyring::Error::NoEntry)) => Ok(None),
+        (Err(e), _) | (_, Err(e)) => Err(e.into()),
     }
 }
 

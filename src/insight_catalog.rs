@@ -219,9 +219,12 @@ fn write_record(dir: &Path, record: &InstallRecord) -> Result<()> {
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, bytes).with_context(|| format!("Writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("Writing {}", path.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("Writing {}", path.display()));
+    }
     Ok(())
 }
 
@@ -303,8 +306,8 @@ pub fn install(entry: &CatalogEntry) -> Result<()> {
     if entry.api_version > API_VERSION {
         bail!("{} needs a newer CloudBridge", entry.title);
     }
-    if !valid_id(&entry.id) {
-        bail!("The catalog names an unusable rule id: {:?}", entry.id);
+    if !valid_id(&entry.id) || entry.file != format!("{}.js", entry.id) {
+        bail!("The catalog names an unusable rule file: {:?}", entry.file);
     }
     let bytes = get(&format!("{CATALOG_BASE}/{}", entry.file), RULE_LIMIT)?;
     install_bytes(&rules_dir()?, entry, &bytes)

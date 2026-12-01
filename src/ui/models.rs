@@ -83,13 +83,14 @@ impl ModelsView {
             // own and logs — so there is no error arm to land.
             let loaded = smol::unblock(move || data::load_models(range)).await;
             this.update(cx, |this, cx| {
-                this.loading = false;
                 // A range switch during the flight started a newer load;
-                // its data wins over this stale result.
-                if this.generation == generation {
-                    this.data = Some(loaded);
-                    this.error = None;
+                // its data and loading state win over this stale result.
+                if this.generation != generation {
+                    return;
                 }
+                this.loading = false;
+                this.data = Some(loaded);
+                this.error = None;
                 cx.notify();
             })
             .ok();

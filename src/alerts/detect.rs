@@ -216,12 +216,18 @@ pub(super) fn evaluate_balance_floors(
     app: &Connection,
     ledger: &Connection,
     rule: &AlertRule,
+    accounts: &[crate::cloud::CloudAccount],
     now: DateTime<Utc>,
 ) -> Result<usize> {
     let default_floor = config_f64(rule, "floor", 200.0);
 
+    // Load live and dismissed events lazily once per rule evaluation rather
+    // than re-scanning alert_event for every prepaid account below its floor.
+    let mut live_events: Option<Vec<AlertEvent>> = None;
+    let mut dismissed_events: Option<Vec<AlertEvent>> = None;
+
     let mut created = 0;
-    for account in db::get_all_accounts_of(app)? {
+    for account in accounts {
         let Some(descriptor) = account.descriptor() else {
             continue;
         };
@@ -244,16 +250,24 @@ pub(super) fn evaluate_balance_floors(
         }
 
         let dedupe_key = format!("balance|{}|{}", provider, account.id);
+        let dedupe_prefix = format!("{dedupe_key}|");
         // Events from before this key had no date in it carry it as a suffix.
         let same_balance = |event: &AlertEvent| {
-            event.dedupe_key == dedupe_key
-                || event.dedupe_key.starts_with(&format!("{dedupe_key}|"))
+            event.dedupe_key == dedupe_key || event.dedupe_key.starts_with(&dedupe_prefix)
         };
-        let mut live: Vec<AlertEvent> =
-            db::get_alert_events_of(app, &[AlertStatus::Open, AlertStatus::Snoozed])?
-                .into_iter()
-                .filter(|event| same_balance(event))
-                .collect();
+        if live_events.is_none() {
+            live_events = Some(db::get_alert_events_of(
+                app,
+                &[AlertStatus::Open, AlertStatus::Snoozed],
+            )?);
+        }
+        let mut live: Vec<AlertEvent> = live_events
+            .as_ref()
+            .expect("just populated")
+            .iter()
+            .filter(|event| same_balance(event))
+            .cloned()
+            .collect();
         live.sort_by_key(|event| std::cmp::Reverse(event.created_at));
         let existing = (!live.is_empty()).then(|| live.remove(0));
         // Older cards for this balance say nothing the newest does not.
@@ -261,8 +275,13 @@ pub(super) fn evaluate_balance_floors(
             db::set_alert_event_status_to(app, &older.id, AlertStatus::Resolved, None)?;
         }
         // Dismissing quiets it for the day; it comes back if it still holds.
-        if existing.is_none()
-            && db::get_alert_events_of(app, &[AlertStatus::Dismissed])?
+        if existing.is_none() {
+            if dismissed_events.is_none() {
+                dismissed_events = Some(db::get_alert_events_of(app, &[AlertStatus::Dismissed])?);
+            }
+            if dismissed_events
+                .as_ref()
+                .expect("just populated")
                 .iter()
                 .any(|event| {
                     same_balance(event)
@@ -270,8 +289,9 @@ pub(super) fn evaluate_balance_floors(
                             .resolved_at
                             .is_some_and(|at| at.date_naive() == now.date_naive())
                 })
-        {
-            continue;
+            {
+                continue;
+            }
         }
 
         let burn = query::balance_burn_of(ledger, provider, &account.id, BURN_WINDOW_DAYS)?;
@@ -494,22 +514,10 @@ pub(super) fn budget_threshold(rule: &AlertRule, budget: &BudgetInfo) -> f64 {
     }
 }
 
-/// Evaluate one budget rule: whether its account's month-to-date cost (or
-/// run-rate month-end projection) has crossed the rule's threshold. Shared
-/// by firing and by staleness resolution, so the two can never disagree.
-pub(super) fn budget_breach_of(
-    app: &Connection,
-    ledger: &Connection,
-    rule: &AlertRule,
-    now: DateTime<Utc>,
-) -> Result<Option<BudgetBreach>> {
-    let accounts = db::get_all_accounts_of(app)?;
-    budget_breach_with(app, ledger, rule, &accounts, now)
-}
-
-/// [`budget_breach_of`] against an accounts list the caller already read —
-/// staleness resolution checks every open budget event in one pass and must
-/// not re-read the accounts table for each.
+/// Evaluate one budget rule against an accounts list the caller already read:
+/// whether its account's month-to-date cost (or run-rate month-end projection)
+/// has crossed the rule's threshold. Shared by firing and staleness resolution,
+/// so the two can never disagree and neither re-reads the accounts table per rule.
 pub(super) fn budget_breach_with(
     app: &Connection,
     ledger: &Connection,
@@ -555,9 +563,10 @@ pub(super) fn evaluate_budgets(
     app: &Connection,
     ledger: &Connection,
     rule: &AlertRule,
+    accounts: &[crate::cloud::CloudAccount],
     now: DateTime<Utc>,
 ) -> Result<usize> {
-    let Some(breach) = budget_breach_of(app, ledger, rule, now)? else {
+    let Some(breach) = budget_breach_with(app, ledger, rule, accounts, now)? else {
         return Ok(0);
     };
 
