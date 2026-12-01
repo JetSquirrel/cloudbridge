@@ -264,7 +264,7 @@ fn download(automatic: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let staging = release.clone();
         let result = smol::unblock(move || install::stage(&staging, &target)).await;
-        cx.update(|cx| {
+        let ready = cx.update(|cx| {
             updater.update(cx, |updater, cx| {
                 updater.state = match result {
                     Ok(staged) => UpdateState::Ready(staged),
@@ -281,10 +281,12 @@ fn download(automatic: bool, cx: &mut App) {
                 };
                 cx.notify();
             });
-            if automatic && matches!(updater.read(cx).state, UpdateState::Ready(_)) {
-                announce(&release.version);
-            }
+            automatic && matches!(updater.read(cx).state, UpdateState::Ready(_))
         });
+        if ready {
+            let version = release.version.clone();
+            smol::unblock(move || announce(&version)).await;
+        }
     })
     .detach();
 }

@@ -235,6 +235,9 @@ pub struct CloudBridgeApp {
     /// ledger before the window opens, so it starts `true` there; the
     /// desktop opens the window first and flips it when init finishes.
     stores_ready: bool,
+    /// Bumped on every status-bar refresh so an older flight cannot overwrite
+    /// a newer sync status or alert count.
+    status_generation: u64,
     /// Keeps the AppState observer and the focus-lost fallback alive.
     _subscriptions: Vec<Subscription>,
 }
@@ -377,6 +380,7 @@ impl CloudBridgeApp {
             focus_handle,
             palette,
             stores_ready: cfg!(target_family = "wasm"),
+            status_generation: 0,
             _subscriptions: vec![observer, focus_lost],
         };
 
@@ -525,6 +529,8 @@ impl CloudBridgeApp {
             return;
         }
         let app_state = self.app_state.clone();
+        self.status_generation += 1;
+        let generation = self.status_generation;
 
         cx.spawn(async move |this, cx| {
             let (sync, open_alerts) = smol::unblock(|| {
@@ -536,13 +542,17 @@ impl CloudBridgeApp {
             })
             .await;
 
-            cx.update(|cx| {
+            this.update(cx, |this, cx| {
+                if this.status_generation != generation {
+                    return;
+                }
                 app_state.update(cx, |state, _| {
                     state.sync = sync;
                     state.open_alerts = open_alerts;
                 });
-                this.update(cx, |_, cx| cx.notify()).ok();
-            });
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }

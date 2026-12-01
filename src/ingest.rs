@@ -641,7 +641,22 @@ pub fn import_bill_file(account: &CloudAccount, path: &Path) -> Result<ImportOut
 /// the export as an archive, and asking the user to unzip it first is a
 /// step that exists only because this code did not. Which member is read
 /// is the format's call — see [`BillFileFormat::zip_member`].
+/// Upper bound on a bill file or decompressed zip member read into memory.
+/// Real console CSV exports are a few megabytes; anything past this is either
+/// the wrong file or a zip bomb.
+const MAX_BILL_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
 fn read_text(path: &Path, format: &BillFileFormat) -> Result<String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| anyhow!("Cannot read {}: {}", path.display(), e))?;
+    if meta.len() > MAX_BILL_FILE_BYTES {
+        return Err(anyhow!(
+            "{} is too large to import ({} MB; limit is {} MB)",
+            path.display(),
+            meta.len() / (1024 * 1024),
+            MAX_BILL_FILE_BYTES / (1024 * 1024),
+        ));
+    }
     let bytes =
         std::fs::read(path).map_err(|e| anyhow!("Cannot read {}: {}", path.display(), e))?;
 
@@ -715,12 +730,22 @@ fn read_zip_member(path: &Path, bytes: &[u8], format: &BillFileFormat) -> Result
         }
     };
 
-    let mut entry = archive
+    let entry = archive
         .by_name(&member)
         .map_err(|e| anyhow!("Cannot read {member} in {}: {}", path.display(), e))?;
     let mut text = Vec::new();
-    std::io::Read::read_to_end(&mut entry, &mut text)
-        .map_err(|e| anyhow!("Cannot read {member} in {}: {}", path.display(), e))?;
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(entry, MAX_BILL_FILE_BYTES + 1),
+        &mut text,
+    )
+    .map_err(|e| anyhow!("Cannot read {member} in {}: {}", path.display(), e))?;
+    if text.len() as u64 > MAX_BILL_FILE_BYTES {
+        return Err(anyhow!(
+            "{member} in {} exceeds the {} MB import limit",
+            path.display(),
+            MAX_BILL_FILE_BYTES / (1024 * 1024),
+        ));
+    }
 
     utf8(path, text)
 }

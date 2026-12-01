@@ -125,18 +125,19 @@ impl AccountDetailView {
             })
             .await;
             this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
                 this.loading = false;
-                if this.generation == generation {
-                    match result {
-                        Ok((loaded, drilldown, health)) => {
-                            this.data = Some(loaded);
-                            this.drilldown = Some(drilldown);
-                            this.health = Some(health);
-                            this.error = None;
-                        }
-                        Err(e) => {
-                            this.error = Some(tr!("detail.load_failed", error = e).into());
-                        }
+                match result {
+                    Ok((loaded, drilldown, health)) => {
+                        this.data = Some(loaded);
+                        this.drilldown = Some(drilldown);
+                        this.health = Some(health);
+                        this.error = None;
+                    }
+                    Err(e) => {
+                        this.error = Some(tr!("detail.load_failed", error = e).into());
                     }
                 }
                 cx.notify();

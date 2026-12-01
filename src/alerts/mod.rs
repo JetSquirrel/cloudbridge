@@ -307,14 +307,27 @@ pub(crate) fn evaluate_with(
     now: DateTime<Utc>,
 ) -> Result<usize> {
     let rules = db::get_alert_rules_of(app)?;
+    let mut accounts: Option<Vec<crate::cloud::CloudAccount>> = None;
     let mut created = 0;
 
     for rule in rules.iter().filter(|rule| rule.enabled) {
         created += match rule.kind.as_str() {
             RULE_COST_ANOMALY => evaluate_cost_anomalies(app, ledger, rule, now)?,
-            RULE_BALANCE_FLOOR => evaluate_balance_floors(app, ledger, rule, now)?,
+            RULE_BALANCE_FLOOR => {
+                if accounts.is_none() {
+                    accounts = Some(db::get_all_accounts_of(app)?);
+                }
+                let accounts = accounts.as_ref().expect("just populated");
+                evaluate_balance_floors(app, ledger, rule, accounts, now)?
+            }
             RULE_UNTAGGED_RATIO => evaluate_untagged_ratio(app, ledger, rule, now)?,
-            RULE_BUDGET => evaluate_budgets(app, ledger, rule, now)?,
+            RULE_BUDGET => {
+                if accounts.is_none() {
+                    accounts = Some(db::get_all_accounts_of(app)?);
+                }
+                let accounts = accounts.as_ref().expect("just populated");
+                evaluate_budgets(app, ledger, rule, accounts, now)?
+            }
             other => {
                 tracing::warn!("No evaluator for alert rule kind {:?}", other);
                 0

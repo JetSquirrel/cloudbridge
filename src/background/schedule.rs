@@ -63,22 +63,20 @@ pub(super) fn run_once(status: Entity<Status>, fetch: bool, manual: bool, cx: &m
     });
 
     cx.spawn(async move |cx| {
-        let (fetched, summary) = smol::unblock(move || {
+        let (fetched, summary, cap, notifications) = smol::unblock(move || {
             let fetched = if fetch {
                 fetch_due_accounts(&holds)
             } else {
                 Fetched::default()
             };
-            (fetched, Summary::load())
+            let summary = Summary::load();
+            let config = crate::config::load_config().unwrap_or_default();
+            let cap = chrono::Duration::hours(i64::from(config.refresh_interval_hours));
+            (fetched, summary, cap, config.alert_notifications)
         })
         .await;
 
         cx.update(|cx| {
-            let cap = chrono::Duration::hours(i64::from(
-                crate::config::load_config()
-                    .map(|config| config.refresh_interval_hours)
-                    .unwrap_or(crate::config::DEFAULT_REFRESH_INTERVAL_HOURS),
-            ));
             let (announce, newly_failing) = status.update(cx, |status, cx| {
                 let now = Utc::now();
                 let mut newly_failing = Vec::new();
@@ -126,9 +124,6 @@ pub(super) fn run_once(status: Entity<Status>, fetch: bool, manual: bool, cx: &m
                 (announce, newly_failing)
             });
 
-            let notifications = crate::config::load_config()
-                .map(|config| config.alert_notifications)
-                .unwrap_or(true);
             if notifications {
                 for alert in &announce {
                     notify::post(alert);

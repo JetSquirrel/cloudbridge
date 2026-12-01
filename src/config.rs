@@ -227,12 +227,18 @@ pub fn load_config() -> Result<AppConfig> {
     }
 }
 
-/// Save configuration
+/// Save configuration atomically so a crash or concurrent write never leaves
+/// a truncated `config.json` behind.
 #[cfg(not(target_family = "wasm"))]
 pub fn save_config(config: &AppConfig) -> Result<()> {
     let config_path = get_config_path()?;
     let content = serde_json::to_string_pretty(config)?;
-    fs::write(&config_path, content)?;
+    let tmp_path = config_path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
+    fs::write(&tmp_path, content)?;
+    if let Err(e) = fs::rename(&tmp_path, &config_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
     Ok(())
 }
 
