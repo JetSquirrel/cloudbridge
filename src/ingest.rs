@@ -647,8 +647,8 @@ pub fn import_bill_file(account: &CloudAccount, path: &Path) -> Result<ImportOut
 const MAX_BILL_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn read_text(path: &Path, format: &BillFileFormat) -> Result<String> {
-    let meta = std::fs::metadata(path)
-        .map_err(|e| anyhow!("Cannot read {}: {}", path.display(), e))?;
+    let meta =
+        std::fs::metadata(path).map_err(|e| anyhow!("Cannot read {}: {}", path.display(), e))?;
     if meta.len() > MAX_BILL_FILE_BYTES {
         return Err(anyhow!(
             "{} is too large to import ({} MB; limit is {} MB)",
