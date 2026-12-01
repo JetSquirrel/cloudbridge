@@ -1399,7 +1399,11 @@ pub struct Ec2Preflight {
 impl Ec2Preflight {
     /// Whether the action is permitted to execute (no hard blocks and DryRun passed).
     pub fn can_execute(&self) -> bool {
-        self.dry_run_ok && !self.risks.iter().any(|r| r.level == ActionRiskLevel::Blocked)
+        self.dry_run_ok
+            && !self
+                .risks
+                .iter()
+                .any(|r| r.level == ActionRiskLevel::Blocked)
     }
 
     /// Stopping an instance is always guarded by typing the exact instance id.

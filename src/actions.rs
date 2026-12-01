@@ -173,7 +173,10 @@ pub fn execute_ec2(
             })
         }
         Ok(Ec2PowerOutcome::DryRunPassed) => {
-            bail!("Unexpected DryRun response when executing {}", action.as_str())
+            bail!(
+                "Unexpected DryRun response when executing {}",
+                action.as_str()
+            )
         }
         Err(e) => {
             let msg = e.to_string();
@@ -237,8 +240,7 @@ fn find_ec2_account(
     if all_aws.is_empty() {
         bail!("No enabled AWS account is configured to run this action.");
     }
-    let aws_accounts: Vec<CloudAccount> =
-        all_aws.into_iter().filter(|a| a.allow_actions).collect();
+    let aws_accounts: Vec<CloudAccount> = all_aws.into_iter().filter(|a| a.allow_actions).collect();
     if aws_accounts.is_empty() {
         bail!(
             "No AWS account has cloud actions enabled. Enable actions for the target account in Settings → Cloud actions first."

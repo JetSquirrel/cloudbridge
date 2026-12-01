@@ -304,8 +304,8 @@ fn parse_describe_instances(xml: &str, expected_id: &str) -> Result<Ec2InstanceI
 }
 
 fn parse_power_response(xml: &str, expected_id: &str) -> Result<Ec2PowerOutcome> {
-    let parsed: PowerActionResponse = quick_xml::de::from_str(xml)
-        .map_err(|e| anyhow!("Could not parse EC2 response: {e}"))?;
+    let parsed: PowerActionResponse =
+        quick_xml::de::from_str(xml).map_err(|e| anyhow!("Could not parse EC2 response: {e}"))?;
     let item = parsed
         .instances_set
         .items
@@ -336,7 +336,10 @@ fn format_ec2_error(status: u16, xml: &str, iam_action: &str) -> anyhow::Error {
                     ),
                 );
             }
-            return http::status_failed(status, format!("EC2 {} ({}): {}", err.code, status, err.message));
+            return http::status_failed(
+                status,
+                format!("EC2 {} ({}): {}", err.code, status, err.message),
+            );
         }
     }
     let snippet: String = xml.chars().take(200).collect();

@@ -940,15 +940,9 @@ impl SettingsView {
                                         account.id
                                     )))
                                     .checked(account.allow_actions)
-                                    .on_click(cx.listener(
-                                        move |this, checked: &bool, _, cx| {
-                                            this.set_account_allow_actions(
-                                                id.clone(),
-                                                *checked,
-                                                cx,
-                                            );
-                                        },
-                                    )),
+                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                        this.set_account_allow_actions(id.clone(), *checked, cx);
+                                    })),
                                 )
                         })),
                 )
@@ -1000,12 +994,10 @@ impl SettingsView {
                                             .child(entry.action.clone()),
                                     )
                                     .child(
-                                        div()
-                                            .text_color(theme::text_muted(cx))
-                                            .child(format!(
-                                                "{} ({})",
-                                                entry.resource_id, entry.region
-                                            )),
+                                        div().text_color(theme::text_muted(cx)).child(format!(
+                                            "{} ({})",
+                                            entry.resource_id, entry.region
+                                        )),
                                     )
                                     .when(!transition.is_empty(), |el| {
                                         el.child(

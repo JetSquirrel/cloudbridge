@@ -1484,12 +1484,10 @@ impl InsightsView {
                         .into()));
                     }
                     Err(e) => {
-                        this.action_outcome = Some(Err(tr!(
-                            "actions.failed",
-                            id = instance_id,
-                            error = e
-                        )
-                        .into()));
+                        this.action_outcome =
+                            Some(Err(
+                                tr!("actions.failed", id = instance_id, error = e).into()
+                            ));
                     }
                 }
                 this.ec2_action = None;
@@ -1591,10 +1589,7 @@ impl InsightsView {
                                 tr!("actions.field_account"),
                                 preflight.account_name.clone(),
                             ))
-                            .child(fact(
-                                tr!("actions.field_region"),
-                                preflight.region.clone(),
-                            ))
+                            .child(fact(tr!("actions.field_region"), preflight.region.clone()))
                             .child(fact(tr!("actions.field_instance"), instance_display))
                             .when_some(preflight.instance_type.clone(), |el, kind| {
                                 el.child(fact(tr!("actions.field_type"), kind))
@@ -1652,14 +1647,12 @@ impl InsightsView {
                                     .v_flex()
                                     .gap_1()
                                     .pt_1()
-                                    .child(
-                                        div().text_xs().text_color(theme::text_muted(cx)).child(
-                                            tr!(
-                                                "actions.confirm_type_label",
-                                                id = preflight.instance_id
-                                            ),
+                                    .child(div().text_xs().text_color(theme::text_muted(cx)).child(
+                                        tr!(
+                                            "actions.confirm_type_label",
+                                            id = preflight.instance_id
                                         ),
-                                    )
+                                    ))
                                     .child(Input::new(&self.confirm_input).disabled(*executing)),
                             )
                         },
@@ -1801,10 +1794,7 @@ impl InsightsView {
                                 ),
                         )
                         .children(instances.into_iter().map(|(i, r, instance_id, region)| {
-                            let label = r
-                                .name
-                                .clone()
-                                .unwrap_or_else(|| instance_id.to_string());
+                            let label = r.name.clone().unwrap_or_else(|| instance_id.to_string());
                             let state = self
                                 .ec2_live_states
                                 .get(instance_id)
@@ -1894,15 +1884,17 @@ impl InsightsView {
                                         .label(action_label)
                                         .ghost()
                                         .small()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_ec2_action(
-                                                region_for_click.clone(),
-                                                id_owned.clone(),
-                                                action,
-                                                window,
-                                                cx,
-                                            );
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_ec2_action(
+                                                    region_for_click.clone(),
+                                                    id_owned.clone(),
+                                                    action,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
                                     ),
                                 )
                         })),
