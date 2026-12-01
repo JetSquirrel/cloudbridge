@@ -3057,3 +3057,125 @@ quality:
   uncategorized:
     en: "%{pct}% of the period's usage is from products with no service category yet: %{products}"
     zh-CN: "本期 %{pct}% 的用量来自尚无服务类别的产品：%{products}"
+
+actions:
+  section_title:
+    en: "Cloud actions"
+    zh-CN: "云资源操作"
+  enable_label:
+    en: "Allow cloud actions (experimental)"
+    zh-CN: "允许云资源操作（实验性）"
+  enable_hint:
+    en: "CloudBridge is read-only by default. Enabling this unlocks guarded write actions such as stopping or starting AWS EC2 instances from Insights, with live DryRun checks and explicit confirmation."
+    zh-CN: "CloudBridge 默认严格只读。开启后可在 Insights 中执行受保护的写操作（如停止/启动 AWS EC2 实例），每次操作均会进行实时 DryRun 权限检查并要求显式确认。"
+  audit_title:
+    en: "Recent action log"
+    zh-CN: "最近操作记录"
+  audit_empty:
+    en: "No cloud actions have been executed yet."
+    zh-CN: "尚未执行过任何云资源操作。"
+  accounts_title:
+    en: "Allowed AWS accounts"
+    zh-CN: "允许执行操作的 AWS 账户"
+  accounts_hint:
+    en: "Only accounts toggled on below can execute write actions. Keep production accounts off to leave them strictly read-only."
+    zh-CN: "仅以下开启开关的账户可执行写操作。请保持生产账户关闭以确保其严格只读。"
+  accounts_empty:
+    en: "No enabled AWS accounts configured."
+    zh-CN: "尚未配置已启用的 AWS 账户。"
+  ec2_card_title:
+    en: "EC2 instances"
+    zh-CN: "EC2 实例"
+  ec2_card_hint:
+    en: "Scanned AWS EC2 instances. Stopping an instance halts compute billing while keeping EBS volumes intact; every action runs a live DryRun check and requires confirmation."
+    zh-CN: "已扫描的 AWS EC2 实例。停止实例会立即停止计算计费并保留 EBS 卷；每次操作前都会执行实时 DryRun 检查并要求确认。"
+  col_instance:
+    en: "Instance"
+    zh-CN: "实例"
+  col_state:
+    en: "State"
+    zh-CN: "状态"
+  col_action:
+    en: "Action"
+    zh-CN: "操作"
+  btn_stop:
+    en: "Stop"
+    zh-CN: "停止"
+  btn_start:
+    en: "Start"
+    zh-CN: "启动"
+  dialog_stop_title:
+    en: "Stop EC2 instance"
+    zh-CN: "停止 EC2 实例"
+  dialog_start_title:
+    en: "Start EC2 instance"
+    zh-CN: "启动 EC2 实例"
+  preflight_checking:
+    en: "Checking live AWS state and IAM permissions (DryRun)..."
+    zh-CN: "正在检查实时 AWS 状态与 IAM 权限（DryRun）..."
+  preflight_failed:
+    en: "Pre-flight check failed: %{error}"
+    zh-CN: "前置检查失败：%{error}"
+  dry_run_ok:
+    en: "DryRun passed: AWS credentials are authorized for this action."
+    zh-CN: "DryRun 通过：当前 AWS 凭证拥有执行此操作的权限。"
+  dry_run_failed:
+    en: "DryRun failed: %{error}"
+    zh-CN: "DryRun 失败：%{error}"
+  field_account:
+    en: "Account"
+    zh-CN: "账户"
+  field_region:
+    en: "Region"
+    zh-CN: "地域"
+  field_instance:
+    en: "Instance"
+    zh-CN: "实例"
+  field_type:
+    en: "Instance type"
+    zh-CN: "实例规格"
+  field_live_state:
+    en: "Live state"
+    zh-CN: "实时状态"
+  confirm_type_label:
+    en: "Type %{id} to confirm stopping this instance:"
+    zh-CN: "请输入 %{id} 以确认停止此实例："
+  confirm_stop:
+    en: "Stop instance"
+    zh-CN: "确认停止实例"
+  confirm_start:
+    en: "Start instance"
+    zh-CN: "确认启动实例"
+  executing:
+    en: "Executing..."
+    zh-CN: "正在执行..."
+  succeeded:
+    en: "%{id}: %{from} → %{to}"
+    zh-CN: "%{id}：%{from} → %{to}"
+  failed:
+    en: "Action failed for %{id}: %{error}"
+    zh-CN: "%{id} 操作失败：%{error}"
+  risk_already_stopped:
+    en: "Instance is already %{state}; nothing to stop."
+    zh-CN: "实例当前已是 %{state} 状态，无需停止。"
+  risk_already_running:
+    en: "Instance is already %{state}; nothing to start."
+    zh-CN: "实例当前已是 %{state} 状态，无需启动。"
+  risk_terminated:
+    en: "Instance is %{state} and cannot be stopped or started."
+    zh-CN: "实例当前处于 %{state} 状态，无法停止或启动。"
+  risk_spot:
+    en: "Blocked: Spot instances cannot be safely stopped (stopping may terminate the instance)."
+    zh-CN: "已拦截：竞价实例（Spot）无法安全停止（停止可能会导致实例被终止）。"
+  risk_instance_store:
+    en: "Blocked: Instance-store root volumes lose all local data when stopped."
+    zh-CN: "已拦截：实例存储（instance-store）根卷在停止时会丢失所有本地数据。"
+  risk_asg:
+    en: "Warning: Managed by Auto Scaling group '%{group}'. Stopping it may trigger an automatic replacement."
+    zh-CN: "警告：此实例由自动扩缩组“%{group}”管理，停止后可能会触发自动替换。"
+  risk_eks:
+    en: "Warning: Appears to be a Kubernetes / EKS node. Stopping it may disrupt running workloads."
+    zh-CN: "警告：此实例疑似 Kubernetes / EKS 节点，停止可能会影响正在运行的工作负载。"
+  risk_prod_tag:
+    en: "Warning: Tagged as a production resource. Double-check before stopping."
+    zh-CN: "警告：此实例带有生产环境标签，停止前请务必仔细核对。"

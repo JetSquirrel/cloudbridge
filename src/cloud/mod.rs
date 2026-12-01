@@ -2,6 +2,7 @@
 
 pub mod aliyun;
 pub mod aws;
+pub mod aws_ec2;
 pub mod aws_focus;
 pub mod azure;
 pub mod billfile;
@@ -15,6 +16,7 @@ pub mod http;
 pub mod raw;
 pub mod registry;
 pub mod s3;
+pub mod sigv4;
 
 use anyhow::Result;
 

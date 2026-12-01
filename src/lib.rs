@@ -121,6 +121,14 @@ pub mod background;
 #[cfg(not(target_family = "wasm"))]
 pub mod updater;
 
+// Guarded cloud resource actions (e.g. EC2 stop/start). Desktop only; the
+// browser demo is strictly read-only.
+#[cfg(not(target_family = "wasm"))]
+pub mod actions;
+#[cfg(target_family = "wasm")]
+#[path = "web/actions.rs"]
+pub mod actions;
+
 // The browser's ledger, compiled into the desktop's tests beside its own,
 // so the two can be asked the same questions about the same bill.
 #[cfg(all(test, not(target_family = "wasm")))]

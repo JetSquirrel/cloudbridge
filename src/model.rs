@@ -656,6 +656,11 @@ pub struct CloudAccount {
     /// provider's credentials file — each time they are needed, and keep
     /// none in the keyring.
     pub system_credentials: bool,
+    /// Allow guarded write actions (e.g. EC2 stop/start) on this account.
+    /// Off by default so production accounts stay strictly read-only even
+    /// when global cloud actions are opted in.
+    #[serde(default)]
+    pub allow_actions: bool,
 }
 
 /// How much of an access key is kept as a hint.
@@ -1328,6 +1333,104 @@ pub struct AdhocResult {
     pub rows: Vec<Vec<Option<String>>>,
     pub truncated: bool,
     pub elapsed_ms: u64,
+}
+
+// ==================== Cloud resource actions ====================
+
+/// Power management operation on an AWS EC2 instance.
+///
+/// Only Stop and Start exist — never Terminate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ec2PowerAction {
+    Stop,
+    Start,
+}
+
+impl Ec2PowerAction {
+    /// Stored identifier for the audit log.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stop => "ec2:stop",
+            Self::Start => "ec2:start",
+        }
+    }
+}
+
+/// How risky an action target is, evaluated from live AWS metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionRiskLevel {
+    /// Advisory note; action can proceed.
+    Warning,
+    /// Hard block: CloudBridge refuses to execute the action (e.g., Spot
+    /// instance or instance-store root volume where stop is unsupported or
+    /// causes data loss).
+    Blocked,
+}
+
+/// One guardrail finding raised during pre-flight inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionRisk {
+    pub level: ActionRiskLevel,
+    /// Stable identifier (e.g. `"spot"`, `"instance_store"`, `"asg"`, `"eks"`, `"prod_tag"`).
+    pub code: &'static str,
+    /// Human-readable explanation shown in the confirmation dialog.
+    pub message: String,
+}
+
+/// Live pre-flight check before executing an EC2 Stop or Start action.
+#[derive(Debug, Clone)]
+pub struct Ec2Preflight {
+    /// CloudBridge account id whose credentials passed pre-flight.
+    pub account_id: String,
+    pub account_name: String,
+    pub region: String,
+    pub instance_id: String,
+    pub instance_name: Option<String>,
+    pub instance_type: Option<String>,
+    /// Live EC2 state from `DescribeInstances`.
+    pub live_state: String,
+    pub action: Ec2PowerAction,
+    /// Whether AWS `DryRun=true` confirmed IAM permission for this action.
+    pub dry_run_ok: bool,
+    pub dry_run_error: Option<String>,
+    pub risks: Vec<ActionRisk>,
+}
+
+impl Ec2Preflight {
+    /// Whether the action is permitted to execute (no hard blocks and DryRun passed).
+    pub fn can_execute(&self) -> bool {
+        self.dry_run_ok && !self.risks.iter().any(|r| r.level == ActionRiskLevel::Blocked)
+    }
+
+    /// Stopping an instance is always guarded by typing the exact instance id.
+    pub fn requires_typed_confirmation(&self) -> bool {
+        self.action == Ec2PowerAction::Stop
+    }
+}
+
+/// Result of executing an EC2 power action.
+#[derive(Debug, Clone)]
+pub struct Ec2ActionResult {
+    pub instance_id: String,
+    pub previous_state: String,
+    pub current_state: String,
+}
+
+/// One row of `action_audit`: a permanent local record of every cloud action
+/// attempted from CloudBridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionAudit {
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+    pub provider: String,
+    pub account_id: String,
+    pub region: String,
+    pub resource_id: String,
+    pub action: String,
+    pub status: String,
+    pub before_state: Option<String>,
+    pub after_state: Option<String>,
+    pub error: Option<String>,
 }
 
 #[cfg(test)]
