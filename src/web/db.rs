@@ -265,10 +265,10 @@ pub fn get_budget_status(account_id: &str) -> Result<Option<BudgetStatus>> {
     };
 
     let accounts = get_all_accounts()?;
-    let account = accounts
-        .iter()
-        .find(|account| account.id == account_id)
-        .ok_or_else(|| anyhow!("Account not found"))?;
+    let Some(account) = accounts.iter().find(|account| account.id == account_id) else {
+        tracing::warn!("Skipping budget for account {}: account not found", account_id);
+        return Ok(None);
+    };
 
     // What the ledger says has been charged this month, in the reporting
     // currency. Budgets are recorded in that same currency (the Rules page

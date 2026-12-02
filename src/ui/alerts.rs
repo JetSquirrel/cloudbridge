@@ -105,6 +105,8 @@ pub struct AlertsView {
     data: Option<data::AlertsData>,
     /// A load is in flight (initial or a reload after an action).
     loading: bool,
+    /// Bumped on every load; stale completions are discarded.
+    load_generation: u64,
     /// The last load or action failure, if any.
     error: Option<String>,
 }
@@ -115,6 +117,7 @@ impl AlertsView {
             selected_filter: "All".to_string(),
             data: None,
             loading: false,
+            load_generation: 0,
             error: None,
         }
     }
@@ -150,11 +153,16 @@ impl AlertsView {
     /// holding, so a reload after Snooze or Dismiss returns the truth.
     fn load(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
+        self.load_generation += 1;
+        let generation = self.load_generation;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = smol::unblock(data::load_alerts).await;
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
+                    if this.load_generation != generation {
+                        return;
+                    }
                     this.loading = false;
                     match result {
                         Ok(data) => {
@@ -192,14 +200,16 @@ impl AlertsView {
         cx.spawn(async move |this, cx| {
             let result = smol::unblock(action).await;
             cx.update(|cx| {
-                this.update(cx, |this, cx| {
-                    if let Err(e) = result {
+                this.update(cx, |this, cx| match result {
+                    Ok(()) => this.load(cx),
+                    Err(e) => {
+                        this.loading = false;
                         this.error = Some(match verb {
                             "snooze" => tr!("alerts.snooze_failed", error = e).into(),
                             _ => tr!("alerts.dismiss_failed", error = e).into(),
                         });
+                        cx.notify();
                     }
-                    this.load(cx);
                 })
                 .ok();
             });

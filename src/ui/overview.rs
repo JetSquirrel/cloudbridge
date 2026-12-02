@@ -102,19 +102,20 @@ impl OverviewView {
         cx.spawn(async move |this, cx| {
             let result = smol::unblock(move || data::load_overview(range)).await;
             this.update(cx, |this, cx| {
-                this.loading = false;
                 // A range switch or refresh during the flight started a
-                // newer load; its data wins over this stale result.
-                if this.generation == generation {
-                    match result {
-                        Ok(loaded) => {
-                            this.reporting_currency = loaded.currency.clone();
-                            this.data = Some(loaded);
-                            this.error = None;
-                        }
-                        Err(e) => {
-                            this.error = Some(tr!("overview.load_failed", error = e).into());
-                        }
+                // newer load; its data and loading state win over this stale result.
+                if this.generation != generation {
+                    return;
+                }
+                this.loading = false;
+                match result {
+                    Ok(loaded) => {
+                        this.reporting_currency = loaded.currency.clone();
+                        this.data = Some(loaded);
+                        this.error = None;
+                    }
+                    Err(e) => {
+                        this.error = Some(tr!("overview.load_failed", error = e).into());
                     }
                 }
                 cx.notify();
@@ -149,9 +150,10 @@ impl OverviewView {
                 // Publish each success as soon as it lands, even if another
                 // account is slow, the window closes, or loading the page fails.
                 for account in accounts.into_iter().filter(|account| {
-                    account
-                        .descriptor()
-                        .is_some_and(|source| source.fetches_from_api())
+                    account.enabled
+                        && account
+                            .descriptor()
+                            .is_some_and(|source| source.fetches_from_api())
                 }) {
                     let id = account.id.clone();
                     let name = account.name.clone();
@@ -170,27 +172,27 @@ impl OverviewView {
             .await;
 
             this.update(cx, |this, cx| {
-                this.refreshing = false;
                 // A range switch or newer refresh during the flight
-                // started a newer load; its data wins over this stale
-                // result.
-                if this.generation == generation {
-                    match result {
-                        Ok((loaded, failures)) => {
-                            this.reporting_currency = loaded.currency.clone();
-                            this.data = Some(loaded);
-                            this.error = if failures.is_empty() {
-                                None
-                            } else {
-                                Some(
-                                    tr!("overview.some_failed", failures = failures.join("; "))
-                                        .into(),
-                                )
-                            };
-                        }
-                        Err(e) => {
-                            this.error = Some(tr!("overview.refresh_failed", error = e).into());
-                        }
+                // started a newer load; its data and state win over this stale result.
+                if this.generation != generation {
+                    return;
+                }
+                this.refreshing = false;
+                match result {
+                    Ok((loaded, failures)) => {
+                        this.reporting_currency = loaded.currency.clone();
+                        this.data = Some(loaded);
+                        this.error = if failures.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                tr!("overview.some_failed", failures = failures.join("; "))
+                                    .into(),
+                            )
+                        };
+                    }
+                    Err(e) => {
+                        this.error = Some(tr!("overview.refresh_failed", error = e).into());
                     }
                 }
                 cx.notify();

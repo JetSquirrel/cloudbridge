@@ -102,6 +102,10 @@ pub struct AccountsView {
     /// Bumped whenever a banner is (re)assigned; an auto-fade timer only
     /// clears the banners while its own generation is still current.
     message_generation: u64,
+    /// Bumped on every accounts-list load; stale completions are discarded.
+    accounts_generation: u64,
+    /// Bumped on every table-data load; stale completions are discarded.
+    data_generation: u64,
     /// Input field states
     name_input: Entity<InputState>,
     ak_input: Entity<InputState>,
@@ -199,6 +203,8 @@ impl AccountsView {
             success: None,
             info: None,
             message_generation: 0,
+            accounts_generation: 0,
+            data_generation: 0,
             name_input,
             ak_input,
             sk_input,
@@ -254,6 +260,8 @@ impl AccountsView {
     /// Load the configured-accounts list off the UI thread, like load_data
     /// does: the read opens the ledger database, which blocks.
     fn load_accounts(&mut self, cx: &mut Context<Self>) {
+        self.accounts_generation += 1;
+        let generation = self.accounts_generation;
         cx.spawn(async move |this, cx| {
             let outcome = smol::unblock(db::get_all_accounts)
                 .await
@@ -261,6 +269,9 @@ impl AccountsView {
 
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
+                    if this.accounts_generation != generation {
+                        return;
+                    }
                     match outcome {
                         Ok(accounts) => {
                             this.accounts = accounts;
@@ -296,6 +307,8 @@ impl AccountsView {
     /// hides the card — it must not blank the accounts table.
     fn load_data(&mut self, cx: &mut Context<Self>) {
         self.loading_data = true;
+        self.data_generation += 1;
+        let generation = self.data_generation;
         cx.spawn(async move |this, cx| {
             let (outcome, health) = smol::unblock(|| {
                 (
@@ -307,6 +320,9 @@ impl AccountsView {
 
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
+                    if this.data_generation != generation {
+                        return;
+                    }
                     this.loading_data = false;
                     if let Some(health) = health {
                         this.health = Some(health);
