@@ -465,7 +465,7 @@ impl CloudBridgeApp {
                     v.reload(cx);
                 }
             }),
-            CurrentView::Settings => {}
+            CurrentView::Settings => self.settings_view.update(cx, |v, cx| v.reload(cx)),
         }
     }
 

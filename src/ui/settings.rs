@@ -81,6 +81,12 @@ pub struct SettingsView {
     /// The Insights rules section, which keeps its own state.
     #[cfg(not(target_family = "wasm"))]
     insight_rules: Entity<super::insight_rules::InsightRulesView>,
+    /// Recent cloud resource action audit entries.
+    #[cfg(not(target_family = "wasm"))]
+    action_audits: Vec<crate::model::ActionAudit>,
+    /// Enabled non-demo AWS accounts, for the per-account `allow_actions` lock.
+    #[cfg(not(target_family = "wasm"))]
+    action_accounts: Vec<crate::cloud::CloudAccount>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -154,8 +160,45 @@ impl SettingsView {
             exporting: false,
             #[cfg(not(target_family = "wasm"))]
             insight_rules: cx.new(super::insight_rules::InsightRulesView::new),
+            #[cfg(not(target_family = "wasm"))]
+            action_audits: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            action_accounts: Vec::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Reload dynamic desktop-only state (action audit log and per-account
+    /// action locks) off the UI thread.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            cx.spawn(async move |this, cx| {
+                let (audits, accounts) = smol::unblock(|| {
+                    let audits = crate::actions::recent_audits(8).unwrap_or_default();
+                    let accounts = crate::db::get_all_accounts()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|a| {
+                            a.enabled
+                                && a.source_id.as_str() == "AWS"
+                                && !a.id.starts_with(crate::ledger::demo::DEMO_PREFIX)
+                        })
+                        .collect();
+                    (audits, accounts)
+                })
+                .await;
+                this.update(cx, |this, cx| {
+                    this.action_audits = audits;
+                    this.action_accounts = accounts;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = cx;
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -778,6 +821,201 @@ impl SettingsView {
         .detach();
     }
 
+    /// Toggle guarded cloud actions (e.g. EC2 stop/start).
+    #[cfg(not(target_family = "wasm"))]
+    fn set_enable_cloud_actions(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.save_status = None;
+        self.status_generation += 1;
+        self.config.enable_cloud_actions = enabled;
+        self.save_config(cx);
+        crate::app::request_reload(cx);
+    }
+
+    /// Toggle whether a single AWS account allows guarded write actions.
+    #[cfg(not(target_family = "wasm"))]
+    fn set_account_allow_actions(
+        &mut self,
+        account_id: String,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(acc) = self.action_accounts.iter_mut().find(|a| a.id == account_id) {
+            acc.allow_actions = allow;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let id_for_db = account_id.clone();
+            let result =
+                smol::unblock(move || crate::db::set_account_allow_actions(&id_for_db, allow))
+                    .await;
+            if let Err(e) = result {
+                tracing::error!("Failed to update allow_actions for {}: {}", account_id, e);
+                this.update(cx, |this, cx| {
+                    if let Some(acc) = this.action_accounts.iter_mut().find(|a| a.id == account_id)
+                    {
+                        acc.allow_actions = !allow;
+                    }
+                    this.save_status = Some(StatusMessage::Error(
+                        tr!("settings.save_failed", error = e).into(),
+                    ));
+                    this.status_generation += 1;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Cloud actions opt-in toggle, per-account locks, and recent local audit log. Desktop only.
+    #[cfg(not(target_family = "wasm"))]
+    fn render_cloud_actions(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .v_flex()
+            .gap_4()
+            .child(Self::setting_row(
+                tr!("actions.enable_label"),
+                tr!("actions.enable_hint"),
+                Switch::new("enable-cloud-actions")
+                    .checked(self.config.enable_cloud_actions)
+                    .disabled(self.saving)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.set_enable_cloud_actions(*checked, cx);
+                    })),
+                cx,
+            ))
+            .when(self.config.enable_cloud_actions, |el| {
+                el.child(
+                    div()
+                        .v_flex()
+                        .gap_2()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(theme::card_border(cx))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::text_muted(cx))
+                                .child(tr!("actions.accounts_title")),
+                        )
+                        .child(theme::caption(cx, tr!("actions.accounts_hint")))
+                        .when(self.action_accounts.is_empty(), |el| {
+                            el.child(theme::caption(cx, tr!("actions.accounts_empty")))
+                        })
+                        .children(self.action_accounts.iter().map(|account| {
+                            let id = account.id.clone();
+                            let detail = account
+                                .region
+                                .clone()
+                                .unwrap_or_else(|| "us-east-1".to_string());
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(account.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::text_muted(cx))
+                                                .child(detail),
+                                        ),
+                                )
+                                .child(
+                                    Switch::new(SharedString::from(format!(
+                                        "allow-actions-{}",
+                                        account.id
+                                    )))
+                                    .checked(account.allow_actions)
+                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                        this.set_account_allow_actions(id.clone(), *checked, cx);
+                                    })),
+                                )
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme::card_border(cx))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text_muted(cx))
+                            .child(tr!("actions.audit_title")),
+                    )
+                    .when(self.action_audits.is_empty(), |el| {
+                        el.child(theme::caption(cx, tr!("actions.audit_empty")))
+                    })
+                    .children(self.action_audits.iter().map(|entry| {
+                        let transition = match (&entry.before_state, &entry.after_state) {
+                            (Some(before), Some(after)) => format!("{before} → {after}"),
+                            (Some(before), None) => before.clone(),
+                            _ => String::new(),
+                        };
+                        let status_color = if entry.status == "succeeded" {
+                            theme::olive(cx)
+                        } else {
+                            theme::danger(cx)
+                        };
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(theme::dot(status_color))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(entry.action.clone()),
+                                    )
+                                    .child(
+                                        div().text_color(theme::text_muted(cx)).child(format!(
+                                            "{} ({})",
+                                            entry.resource_id, entry.region
+                                        )),
+                                    )
+                                    .when(!transition.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_color(theme::text_muted(cx))
+                                                .child(transition),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme::text_muted(cx))
+                                    .child(super::fmt::relative_time(entry.created_at)),
+                            )
+                    })),
+            )
+    }
+
     /// The Data section: the ledger, out of the app. Desktop only — the
     /// browser demo has no file to write.
     #[cfg(not(target_family = "wasm"))]
@@ -973,6 +1211,11 @@ impl Render for SettingsView {
                     .child(self.render_section(
                         tr!("settings.insights_rules"),
                         self.insight_rules.clone(),
+                        cx,
+                    ))
+                    .child(self.render_section(
+                        tr!("actions.section_title"),
+                        self.render_cloud_actions(cx),
                         cx,
                     ));
                 el

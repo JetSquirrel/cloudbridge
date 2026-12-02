@@ -194,7 +194,7 @@ and [security notes](https://cloudbridge.jetsquirrel.cloud/docs/settings-and-dat
 
 ## Development
 
-Use **Rust 1.95 or newer** (current stable recommended) and the platform
+Use **Rust 1.100 or newer** (current stable recommended) and the platform
 prerequisites in [CONTRIBUTING.md](CONTRIBUTING.md). macOS builds need Xcode Command Line Tools
 and CMake; Windows builds need the C++ build tools and Windows SDK, including
 `fxc.exe` on `PATH`.

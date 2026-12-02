@@ -185,10 +185,7 @@ impl OverviewView {
                         this.error = if failures.is_empty() {
                             None
                         } else {
-                            Some(
-                                tr!("overview.some_failed", failures = failures.join("; "))
-                                    .into(),
-                            )
+                            Some(tr!("overview.some_failed", failures = failures.join("; ")).into())
                         };
                     }
                     Err(e) => {

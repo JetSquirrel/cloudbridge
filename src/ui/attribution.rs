@@ -169,7 +169,7 @@ struct LinkSnap {
 /// pixels.
 struct SankeyLayout {
     bars: Vec<(Bounds<Pixels>, Hsla)>,
-    ribbons: Vec<(Path<Pixels>, Hsla)>,
+    ribbons: Vec<(Path, Hsla)>,
 }
 
 /// Which dimension the page breaks the period down by. `Tag` is the

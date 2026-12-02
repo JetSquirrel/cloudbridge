@@ -263,9 +263,10 @@ DuckDB, where the browser breaks them by key. Those files are reached through
 `.github/workflows/ci.yml` builds the web demo as a **required** job — it is
 the only thing that notices when the two backends' signatures drift apart, or
 when a page stops compiling for wasm. The MSRV check beside it stays advisory.
-The MSRV job reads `package.rust-version` from `Cargo.toml` (currently 1.95).
-The locked `gpui-pre` dependency uses `std::hint::cold_path`, stabilized in
-Rust 1.95; `cargo +1.94.0 check --locked` fails on this API on macOS ARM64.
+The MSRV job reads `package.rust-version` from `Cargo.toml` (currently 1.100).
+The locked `gpui-pre-macros` (0.3.15, pinned exactly by gpui-kit 0.12) uses
+`str::trim_prefix`, stabilized in Rust 1.100; 1.99 and the 2026-07-28
+nightly both fail on it with `trim_prefix_suffix`.
 Keep the job non-blocking until the Ubuntu CI check is verified; local macOS
 validation does not establish compatibility on other platforms. Revalidate
 the minimum when updating `Cargo.lock`. The wasm build still needs nightly.

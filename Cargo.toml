@@ -9,7 +9,7 @@ repository = "https://github.com/JetSquirrel/cloudbridge"
 readme = "README.md"
 keywords = ["cloud", "cost-management", "aws", "aliyun", "finops"]
 categories = ["gui", "finance"]
-rust-version = "1.95"
+rust-version = "1.100"
 
 # The desktop binary and the web demo are the same crate built for two
 # targets. The library target is what makes the wasm entry point possible;
@@ -30,7 +30,7 @@ crate-type = ["rlib"]
 # do not, and it costs a few megabytes rather than tens. It carries its own
 # `cfg(target_family = "wasm")` dependency on `gpui-pre-web`, which is what
 # lets the whole UI compile for the browser.
-gpui-kit = { version = "0.10.0", features = ["syntect"] }
+gpui-kit = { version = "0.12.0", features = ["syntect"] }
 
 # Run blocking operations in GPUI async context. A local forwarding crate,
 # so that the pages calling `smol::unblock` need no target-specific code —

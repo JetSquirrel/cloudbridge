@@ -653,6 +653,7 @@ impl AccountsView {
             // Derived by the save, from the key it is given.
             access_key_hint: None,
             system_credentials: system,
+            allow_actions: false,
             export_uri: {
                 let uri = self.export_uri_input.read(cx).value().trim().to_string();
                 if uri.is_empty() {

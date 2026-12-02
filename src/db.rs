@@ -67,7 +67,12 @@ static DB_CONNECTION: LazyLock<Arc<Mutex<Option<Connection>>>> =
 /// v9 adds `system_credentials` to `cloud_accounts`: an account that reads
 /// its credentials from this machine (environment or credentials file)
 /// each time, and keeps none in the keyring.
-const APP_SCHEMA_VERSION: i32 = 9;
+///
+/// v10 adds `action_audit` (local trail of cloud resource actions) and
+/// `allow_actions` on `cloud_accounts` (per-account opt-in lock, default
+/// `false`, so prod accounts stay read-only even when global cloud actions
+/// are enabled).
+const APP_SCHEMA_VERSION: i32 = 10;
 
 /// Initialize database
 pub fn init_database() -> Result<()> {
@@ -124,6 +129,9 @@ pub(crate) fn prepare_schema(conn: &Connection) -> Result<()> {
     if version < 9 {
         migrate_to_v9(conn)?;
     }
+    if version < 10 {
+        migrate_to_v10(conn)?;
+    }
 
     conn.execute(
         "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (?, ?)",
@@ -167,9 +175,11 @@ const TABLES: &[(&str, &str, &str)] = &[
             access_key_hint VARCHAR,
             export_uri     VARCHAR,
             -- Nullable, read through coalesce(): v9 adds it with ALTER TABLE.
-            system_credentials BOOLEAN DEFAULT false
+            system_credentials BOOLEAN DEFAULT false,
+            -- Nullable, read through coalesce(): v10 adds it with ALTER TABLE.
+            allow_actions  BOOLEAN DEFAULT false
         )"#,
-        "id, name, source_id, region, created_at, last_synced_at, enabled, access_key_hint, export_uri, system_credentials",
+        "id, name, source_id, region, created_at, last_synced_at, enabled, access_key_hint, export_uri, system_credentials, allow_actions",
     ),
     (
         "budgets",
@@ -226,6 +236,23 @@ const TABLES: &[(&str, &str, &str)] = &[
             dismissed_at VARCHAR NOT NULL
         )"#,
         "issue_key, dismissed_at",
+    ),
+    (
+        "action_audit",
+        r#"(
+            id           VARCHAR PRIMARY KEY,
+            created_at   VARCHAR NOT NULL,
+            provider     VARCHAR NOT NULL,
+            account_id   VARCHAR NOT NULL,
+            region       VARCHAR NOT NULL,
+            resource_id  VARCHAR NOT NULL,
+            action       VARCHAR NOT NULL,   -- ec2:stop | ec2:start
+            status       VARCHAR NOT NULL,   -- succeeded | failed
+            before_state VARCHAR,
+            after_state  VARCHAR,
+            error        VARCHAR
+        )"#,
+        "id, created_at, provider, account_id, region, resource_id, action, status, before_state, after_state, error",
     ),
 ];
 
@@ -359,6 +386,22 @@ fn migrate_to_v9(conn: &Connection) -> Result<()> {
     tracing::info!("Adding system_credentials to cloud_accounts");
     conn.execute_batch(
         "ALTER TABLE cloud_accounts ADD COLUMN system_credentials BOOLEAN DEFAULT false",
+    )?;
+
+    Ok(())
+}
+
+/// Add the per-account opt-in lock for guarded cloud actions. Existing
+/// accounts default to read-only (`false`).
+fn migrate_to_v10(conn: &Connection) -> Result<()> {
+    let columns = column_names(conn, "cloud_accounts")?;
+    if columns.is_empty() || columns.iter().any(|c| c == "allow_actions") {
+        return Ok(());
+    }
+
+    tracing::info!("Adding allow_actions to cloud_accounts");
+    conn.execute_batch(
+        "ALTER TABLE cloud_accounts ADD COLUMN allow_actions BOOLEAN DEFAULT false",
     )?;
 
     Ok(())
@@ -570,8 +613,8 @@ pub fn save_account(
         r#"
         INSERT OR REPLACE INTO cloud_accounts
         (id, name, source_id, region, created_at, last_synced_at, enabled, access_key_hint, export_uri,
-         system_credentials)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         system_credentials, allow_actions)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
         params![
             account.id,
@@ -584,6 +627,7 @@ pub fn save_account(
             hint,
             account.export_uri,
             account.system_credentials,
+            account.allow_actions,
         ],
     )?;
 
@@ -684,7 +728,7 @@ pub fn get_all_accounts() -> Result<Vec<CloudAccount>> {
 pub(crate) fn get_all_accounts_of(conn: &Connection) -> Result<Vec<CloudAccount>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, source_id, region, created_at, last_synced_at, enabled, access_key_hint, export_uri,
-                coalesce(system_credentials, false)
+                coalesce(system_credentials, false), coalesce(allow_actions, false)
          FROM cloud_accounts",
     )?;
 
@@ -701,6 +745,7 @@ pub(crate) fn get_all_accounts_of(conn: &Connection) -> Result<Vec<CloudAccount>
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, Option<String>>(8)?,
                 row.get::<_, bool>(9)?,
+                row.get::<_, bool>(10)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -717,6 +762,7 @@ pub(crate) fn get_all_accounts_of(conn: &Connection) -> Result<Vec<CloudAccount>
         access_key_hint,
         export_uri,
         system_credentials,
+        allow_actions,
     ) in rows
     {
         // An id with no descriptor comes from a build that knew a source this
@@ -755,6 +801,7 @@ pub(crate) fn get_all_accounts_of(conn: &Connection) -> Result<Vec<CloudAccount>
             access_key_hint,
             export_uri,
             system_credentials,
+            allow_actions,
         });
     }
 
@@ -1001,6 +1048,23 @@ pub fn get_all_budget_statuses() -> Result<Vec<BudgetStatus>> {
     }
 
     Ok(statuses)
+}
+
+/// Allow or disallow guarded cloud actions on a single account.
+pub fn set_account_allow_actions(account_id: &str, allow: bool) -> Result<()> {
+    with_connection(|conn| set_account_allow_actions_to(conn, account_id, allow))
+}
+
+pub(crate) fn set_account_allow_actions_to(
+    conn: &Connection,
+    account_id: &str,
+    allow: bool,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE cloud_accounts SET allow_actions = ? WHERE id = ?",
+        params![allow, account_id],
+    )?;
+    Ok(())
 }
 
 /// Record that an account was successfully refreshed.
@@ -1329,6 +1393,78 @@ fn event_from_row(row: &duckdb::Row<'_>) -> duckdb::Result<AlertEvent> {
     })
 }
 
+// ==================== Action Audit Functions ====================
+
+/// Record a cloud resource action attempt in the local audit log.
+pub fn record_action_audit(entry: &crate::model::ActionAudit) -> Result<()> {
+    with_connection(|conn| record_action_audit_to(conn, entry))
+}
+
+pub(crate) fn record_action_audit_to(
+    conn: &Connection,
+    entry: &crate::model::ActionAudit,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO action_audit
+         (id, created_at, provider, account_id, region, resource_id, action, status,
+          before_state, after_state, error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            entry.id,
+            entry.created_at.to_rfc3339(),
+            entry.provider,
+            entry.account_id,
+            entry.region,
+            entry.resource_id,
+            entry.action,
+            entry.status,
+            entry.before_state,
+            entry.after_state,
+            entry.error,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Recent cloud action audit entries, newest first.
+pub fn recent_action_audits(limit: usize) -> Result<Vec<crate::model::ActionAudit>> {
+    with_connection(|conn| recent_action_audits_of(conn, limit))
+}
+
+pub(crate) fn recent_action_audits_of(
+    conn: &Connection,
+    limit: usize,
+) -> Result<Vec<crate::model::ActionAudit>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, created_at, provider, account_id, region, resource_id, action, status,
+                before_state, after_state, error
+         FROM action_audit
+         ORDER BY created_at DESC
+         LIMIT ?",
+    )?;
+    let rows = stmt
+        .query_map(params![limit as i64], |row| {
+            let created_at: String = row.get(1)?;
+            Ok(crate::model::ActionAudit {
+                id: row.get(0)?,
+                created_at: DateTime::parse_from_rfc3339(&created_at)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now()),
+                provider: row.get(2)?,
+                account_id: row.get(3)?,
+                region: row.get(4)?,
+                resource_id: row.get(5)?,
+                action: row.get(6)?,
+                status: row.get(7)?,
+                before_state: row.get(8)?,
+                after_state: row.get(9)?,
+                error: row.get(10)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1401,7 +1537,8 @@ mod tests {
                 "enabled",
                 "access_key_hint",
                 "export_uri",
-                "system_credentials"
+                "system_credentials",
+                "allow_actions"
             ]
         );
         assert!(!table_exists(&conn, "cost_data"));
@@ -1575,10 +1712,17 @@ mod tests {
         prepare_schema(&conn).unwrap();
 
         let columns = column_names(&conn, "cloud_accounts").unwrap();
-        assert_eq!(columns.last().unwrap(), "system_credentials");
+        // v10 adds allow_actions after it.
+        assert_eq!(columns[columns.len() - 2], "system_credentials");
+        assert_eq!(columns.last().unwrap(), "allow_actions");
         let accounts = get_all_accounts_of(&conn).unwrap();
         assert!(!accounts.is_empty());
         assert!(accounts.iter().all(|account| !account.system_credentials));
+        assert!(accounts.iter().all(|account| !account.allow_actions));
+
+        set_account_allow_actions_to(&conn, "acct-1", true).unwrap();
+        let updated = get_all_accounts_of(&conn).unwrap();
+        assert!(updated.iter().any(|a| a.id == "acct-1" && a.allow_actions));
     }
 
     /// The column arrives last, NULL for accounts already stored: they keep
@@ -1590,8 +1734,8 @@ mod tests {
         prepare_schema(&conn).unwrap();
 
         let columns = column_names(&conn, "cloud_accounts").unwrap();
-        // v9 adds one more after it.
-        assert_eq!(columns[columns.len() - 2], "export_uri");
+        // v9 and v10 add two more after it.
+        assert_eq!(columns[columns.len() - 3], "export_uri");
         let export_uri: Option<String> = conn
             .query_row(
                 "SELECT export_uri FROM cloud_accounts WHERE id = 'acct-1'",
@@ -1871,5 +2015,49 @@ mod tests {
             .query_row("SELECT source_id FROM cloud_accounts", [], |row| row.get(0))
             .unwrap();
         assert_eq!(source_id, "AWS");
+    }
+
+    #[test]
+    fn action_audit_records_round_trip_newest_first() {
+        let conn = Connection::open_in_memory().unwrap();
+        prepare_schema(&conn).unwrap();
+        assert!(table_exists(&conn, "action_audit"));
+        assert!(has_primary_key(&conn, "action_audit").unwrap());
+
+        let t1 = DateTime::parse_from_rfc3339("2026-10-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let t2 = DateTime::parse_from_rfc3339("2026-10-01T11:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let first = crate::model::ActionAudit {
+            id: "a-1".to_string(),
+            created_at: t1,
+            provider: "AWS".to_string(),
+            account_id: "acct-1".to_string(),
+            region: "us-east-1".to_string(),
+            resource_id: "i-0123".to_string(),
+            action: "ec2:stop".to_string(),
+            status: "succeeded".to_string(),
+            before_state: Some("running".to_string()),
+            after_state: Some("stopping".to_string()),
+            error: None,
+        };
+        let second = crate::model::ActionAudit {
+            id: "a-2".to_string(),
+            created_at: t2,
+            action: "ec2:start".to_string(),
+            before_state: Some("stopped".to_string()),
+            after_state: Some("pending".to_string()),
+            ..first.clone()
+        };
+        record_action_audit_to(&conn, &first).unwrap();
+        record_action_audit_to(&conn, &second).unwrap();
+
+        let audits = recent_action_audits_of(&conn, 10).unwrap();
+        assert_eq!(audits.len(), 2);
+        assert_eq!(audits[0].id, "a-2");
+        assert_eq!(audits[1].id, "a-1");
+        assert_eq!(audits[0].after_state.as_deref(), Some("pending"));
     }
 }

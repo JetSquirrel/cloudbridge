@@ -84,6 +84,11 @@ pub struct AppConfig {
     /// The update a notification last announced, so each is announced once.
     #[serde(default)]
     pub announced_update: Option<String>,
+    /// Allow CloudBridge to perform guarded write actions on cloud resources
+    /// (such as stopping or starting an EC2 instance from Insights). Off by
+    /// default so the app stays strictly read-only until explicitly opted in.
+    #[serde(default)]
+    pub enable_cloud_actions: bool,
 }
 
 fn default_true() -> bool {
@@ -112,6 +117,7 @@ impl Default for AppConfig {
             language: None,
             auto_update: true,
             announced_update: None,
+            enable_cloud_actions: false,
         }
     }
 }

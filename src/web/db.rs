@@ -266,7 +266,10 @@ pub fn get_budget_status(account_id: &str) -> Result<Option<BudgetStatus>> {
 
     let accounts = get_all_accounts()?;
     let Some(account) = accounts.iter().find(|account| account.id == account_id) else {
-        tracing::warn!("Skipping budget for account {}: account not found", account_id);
+        tracing::warn!(
+            "Skipping budget for account {}: account not found",
+            account_id
+        );
         return Ok(None);
     };
 
@@ -340,6 +343,21 @@ pub fn get_all_budget_statuses() -> Result<Vec<BudgetStatus>> {
     }
 
     Ok(statuses)
+}
+
+/// Allow or disallow guarded cloud actions on a single account.
+pub fn set_account_allow_actions(account_id: &str, allow: bool) -> Result<()> {
+    memory::with_store(|store| {
+        if let Some(account) = store
+            .accounts
+            .borrow_mut()
+            .iter_mut()
+            .find(|account| account.id == account_id)
+        {
+            account.allow_actions = allow;
+        }
+    });
+    Ok(())
 }
 
 /// Record that an account was successfully refreshed.

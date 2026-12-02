@@ -20,13 +20,15 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     clipboard::Clipboard,
     dialog::{Cancel, Confirm, Dialog, DialogFooter},
+    input::{Input, InputState},
     skeleton::Skeleton,
-    Disableable as _, Icon, IconName, Sizable as _, StyledExt,
+    Disableable as _, Icon, IconName, Sizable as _, StyledExt, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{data, dialogs, fmt, theme};
+use crate::actions;
 use crate::analytics::insights::{
     findings_by_type, insights, inventory_by_source, resource_key, sort_findings, FindingGroup,
     SourceInventory, JUDGED_SOURCES, OWNER_TAG_KEYS,
@@ -35,8 +37,8 @@ use crate::cloud::BillingPeriod;
 use crate::ingest;
 use crate::ledger::query;
 use crate::model::{
-    InsightFinding, InsightKind, InsightRuleInfo, InsightsReport, InventoryResource,
-    InventoryScope, ResourceUsage, ScriptRun,
+    ActionRiskLevel, Ec2PowerAction, Ec2Preflight, InsightFinding, InsightKind, InsightRuleInfo,
+    InsightsReport, InventoryResource, InventoryScope, ResourceUsage, ScriptRun,
 };
 use crate::ui::theme::CardOutline as _;
 
@@ -212,6 +214,27 @@ enum ScanState {
     Running(String),
 }
 
+/// State of the guarded EC2 Stop/Start confirmation dialog.
+enum Ec2ActionDialog {
+    /// Live pre-flight (`DescribeInstances` + `DryRun=true`) is running.
+    Checking {
+        region: String,
+        instance_id: String,
+        action: Ec2PowerAction,
+    },
+    /// Pre-flight finished and is waiting for explicit user confirmation.
+    Ready {
+        preflight: Ec2Preflight,
+        executing: bool,
+    },
+    /// Pre-flight failed before reaching confirmation.
+    Failed {
+        instance_id: String,
+        action: Ec2PowerAction,
+        error: String,
+    },
+}
+
 pub struct InsightsView {
     data: Option<InsightsData>,
     /// Why the last load failed, if it did.
@@ -228,6 +251,19 @@ pub struct InsightsView {
     expanded: HashMap<String, usize>,
     /// The Security configuration card, which keeps its own filter and row.
     security: Entity<super::security::SecurityCard>,
+    /// Whether guarded cloud actions are opted in via Settings.
+    actions_enabled: bool,
+    /// Live EC2 instance states updated after Stop/Start actions, keyed by
+    /// bare instance id (`i-...`).
+    ec2_live_states: HashMap<String, String>,
+    /// Active EC2 Stop/Start dialog state, if open.
+    ec2_action: Option<Ec2ActionDialog>,
+    /// Bumped when opening a new EC2 action dialog; discards stale pre-flights.
+    action_generation: u64,
+    /// Outcome banner of the last EC2 power action.
+    action_outcome: Option<Result<String, String>>,
+    /// Confirmation input where the user types the instance ID to confirm Stop.
+    confirm_input: Entity<InputState>,
 }
 
 /// Rows an opened group shows at first, and adds per "Show more".
@@ -240,7 +276,8 @@ fn group_key(scope: &str, resource_type: &str) -> String {
 }
 
 impl InsightsView {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let confirm_input = cx.new(|cx| InputState::new(window, cx).placeholder("i-..."));
         Self {
             security: cx.new(|_| super::security::SecurityCard::default()),
             data: None,
@@ -250,6 +287,12 @@ impl InsightsView {
             scan: ScanState::Idle,
             scan_outcome: None,
             expanded: HashMap::new(),
+            actions_enabled: actions::is_enabled(),
+            ec2_live_states: HashMap::new(),
+            ec2_action: None,
+            action_generation: 0,
+            action_outcome: None,
+            confirm_input,
         }
     }
 
@@ -274,11 +317,13 @@ impl InsightsView {
         self.load_generation += 1;
         let generation = self.load_generation;
         cx.spawn(async move |this, cx| {
-            let outcome = smol::unblock(load_insights).await;
+            let (outcome, actions_enabled) =
+                smol::unblock(|| (load_insights(), actions::is_enabled())).await;
             this.update(cx, |view, cx| {
                 if view.load_generation != generation {
                     return;
                 }
+                view.actions_enabled = actions_enabled;
                 match outcome {
                     Ok(loaded) => {
                         view.security
@@ -1335,6 +1380,539 @@ impl InsightsView {
             .text_color(fg)
             .child(text.clone())
     }
+
+    // ==================== Guarded EC2 power management ====================
+
+    /// Open the confirmation dialog for stopping or starting an EC2 instance
+    /// and run the live AWS pre-flight (`DescribeInstances` + `DryRun=true`)
+    /// off the UI thread.
+    fn open_ec2_action(
+        &mut self,
+        region: String,
+        instance_id: String,
+        action: Ec2PowerAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.action_generation += 1;
+        let generation = self.action_generation;
+        self.action_outcome = None;
+        self.confirm_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.ec2_action = Some(Ec2ActionDialog::Checking {
+            region: region.clone(),
+            instance_id: instance_id.clone(),
+            action,
+        });
+        cx.notify();
+
+        dialogs::open(window, cx, Self::ec2_action_dialog);
+
+        cx.spawn(async move |this, cx| {
+            let id_for_call = instance_id.clone();
+            let result =
+                smol::unblock(move || actions::preflight_ec2(&region, &id_for_call, action)).await;
+            this.update(cx, |this, cx| {
+                if this.action_generation != generation {
+                    return;
+                }
+                this.ec2_action = Some(match result {
+                    Ok(preflight) => Ec2ActionDialog::Ready {
+                        preflight,
+                        executing: false,
+                    },
+                    Err(e) => Ec2ActionDialog::Failed {
+                        instance_id,
+                        action,
+                        error: e.to_string(),
+                    },
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Execute the confirmed EC2 power action off the UI thread.
+    fn execute_ec2_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ec2ActionDialog::Ready {
+            preflight,
+            executing,
+        }) = &mut self.ec2_action
+        else {
+            return;
+        };
+        if *executing || !preflight.can_execute() {
+            return;
+        }
+        if preflight.requires_typed_confirmation() {
+            let typed = self.confirm_input.read(cx).value().trim().to_string();
+            if typed != preflight.instance_id {
+                return;
+            }
+        }
+        *executing = true;
+        let account_id = preflight.account_id.clone();
+        let region = preflight.region.clone();
+        let instance_id = preflight.instance_id.clone();
+        let action = preflight.action;
+        let generation = self.action_generation;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let id_for_call = instance_id.clone();
+            let result = smol::unblock(move || {
+                actions::execute_ec2(&account_id, &region, &id_for_call, action)
+            })
+            .await;
+            this.update_in(cx, |this, window, cx| {
+                if this.action_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(done) => {
+                        this.ec2_live_states
+                            .insert(done.instance_id.clone(), done.current_state.clone());
+                        this.action_outcome = Some(Ok(tr!(
+                            "actions.succeeded",
+                            id = done.instance_id,
+                            from = done.previous_state,
+                            to = done.current_state
+                        )
+                        .into()));
+                    }
+                    Err(e) => {
+                        this.action_outcome =
+                            Some(Err(
+                                tr!("actions.failed", id = instance_id, error = e).into()
+                            ));
+                    }
+                }
+                this.ec2_action = None;
+                window.close_dialog(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ec2_action_dialog(
+        &mut self,
+        dialog: Dialog,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
+        let Some(state) = &self.ec2_action else {
+            return dialog;
+        };
+        let title = match state {
+            Ec2ActionDialog::Checking { action, .. }
+            | Ec2ActionDialog::Failed { action, .. }
+            | Ec2ActionDialog::Ready {
+                preflight: Ec2Preflight { action, .. },
+                ..
+            } => match action {
+                Ec2PowerAction::Stop => tr!("actions.dialog_stop_title"),
+                Ec2PowerAction::Start => tr!("actions.dialog_start_title"),
+            },
+        };
+
+        let body = match state {
+            Ec2ActionDialog::Checking {
+                instance_id,
+                region,
+                ..
+            } => div()
+                .v_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::LoaderCircle)
+                                .size_4()
+                                .text_color(theme::text_muted(cx)),
+                        )
+                        .child(div().text_sm().child(tr!("actions.preflight_checking"))),
+                )
+                .child(theme::caption(cx, format!("{instance_id} ({region})")))
+                .into_any_element(),
+            Ec2ActionDialog::Failed {
+                instance_id, error, ..
+            } => div()
+                .v_flex()
+                .gap_2()
+                .child(theme::caption(cx, instance_id.clone()))
+                .child(
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .bg(theme::danger_bg(cx))
+                        .text_sm()
+                        .text_color(theme::danger(cx))
+                        .child(tr!("actions.preflight_failed", error = error)),
+                )
+                .into_any_element(),
+            Ec2ActionDialog::Ready {
+                preflight,
+                executing,
+            } => {
+                let fact = |label: SharedString, value: String| {
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .gap_4()
+                        .text_sm()
+                        .child(div().text_color(theme::text_muted(cx)).child(label))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(value))
+                };
+                let instance_display = match &preflight.instance_name {
+                    Some(name) => format!("{name} ({})", preflight.instance_id),
+                    None => preflight.instance_id.clone(),
+                };
+                div()
+                    .v_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .p_3()
+                            .rounded_md()
+                            .bg(theme::sidebar_bg(cx))
+                            .child(fact(
+                                tr!("actions.field_account"),
+                                preflight.account_name.clone(),
+                            ))
+                            .child(fact(tr!("actions.field_region"), preflight.region.clone()))
+                            .child(fact(tr!("actions.field_instance"), instance_display))
+                            .when_some(preflight.instance_type.clone(), |el, kind| {
+                                el.child(fact(tr!("actions.field_type"), kind))
+                            })
+                            .child(fact(
+                                tr!("actions.field_live_state"),
+                                preflight.live_state.clone(),
+                            )),
+                    )
+                    // DryRun permission check banner.
+                    .when(preflight.dry_run_ok, |el| {
+                        el.child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .bg(theme::sidebar_bg(cx))
+                                .text_xs()
+                                .text_color(theme::olive(cx))
+                                .child(tr!("actions.dry_run_ok")),
+                        )
+                    })
+                    .when_some(preflight.dry_run_error.clone(), |el, error| {
+                        el.child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .bg(theme::danger_bg(cx))
+                                .text_xs()
+                                .text_color(theme::danger(cx))
+                                .child(tr!("actions.dry_run_failed", error = error)),
+                        )
+                    })
+                    // Guardrail risks (Blocked or Warning).
+                    .children(preflight.risks.iter().map(|risk| {
+                        let (bg, fg) = match risk.level {
+                            ActionRiskLevel::Blocked => (theme::danger_bg(cx), theme::danger(cx)),
+                            ActionRiskLevel::Warning => {
+                                (theme::warning_bg(cx), theme::warning_text(cx))
+                            }
+                        };
+                        div()
+                            .p_2()
+                            .rounded_md()
+                            .bg(bg)
+                            .text_xs()
+                            .text_color(fg)
+                            .child(risk.message.clone())
+                    }))
+                    // Typed confirmation for Stop.
+                    .when(
+                        preflight.can_execute() && preflight.requires_typed_confirmation(),
+                        |el| {
+                            el.child(
+                                div()
+                                    .v_flex()
+                                    .gap_1()
+                                    .pt_1()
+                                    .child(div().text_xs().text_color(theme::text_muted(cx)).child(
+                                        tr!(
+                                            "actions.confirm_type_label",
+                                            id = preflight.instance_id
+                                        ),
+                                    ))
+                                    .child(Input::new(&self.confirm_input).disabled(*executing)),
+                            )
+                        },
+                    )
+                    .into_any_element()
+            }
+        };
+
+        let confirm_button = match state {
+            Ec2ActionDialog::Ready {
+                preflight,
+                executing,
+            } => {
+                let typed_matches = !preflight.requires_typed_confirmation()
+                    || self.confirm_input.read(cx).value().trim() == preflight.instance_id;
+                let enabled = preflight.can_execute() && typed_matches && !*executing;
+                let label = if *executing {
+                    tr!("actions.executing")
+                } else {
+                    match preflight.action {
+                        Ec2PowerAction::Stop => tr!("actions.confirm_stop"),
+                        Ec2PowerAction::Start => tr!("actions.confirm_start"),
+                    }
+                };
+                let btn = Button::new("ec2-action-confirm")
+                    .label(label)
+                    .loading(*executing)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.execute_ec2_action(window, cx);
+                    }));
+                Some(match preflight.action {
+                    Ec2PowerAction::Stop => btn.danger(),
+                    Ec2PowerAction::Start => btn.primary(),
+                })
+            }
+            _ => None,
+        };
+
+        let executing = matches!(
+            state,
+            Ec2ActionDialog::Ready {
+                executing: true,
+                ..
+            }
+        );
+
+        dialog
+            .title(title)
+            .w(px(500.0))
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.ec2_action = None;
+                this.action_generation += 1;
+                cx.notify();
+            }))
+            .child(body)
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("ec2-action-cancel")
+                            .label(tr!("common.cancel"))
+                            .custom(theme::outline_variant(cx))
+                            .card_outline(cx)
+                            .disabled(executing)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.ec2_action = None;
+                                this.action_generation += 1;
+                                window.close_dialog(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .when_some(confirm_button, |footer, btn| footer.child(btn)),
+            )
+    }
+
+    /// Scanned AWS EC2 instances with guarded Stop / Start actions.
+    /// Shown only on desktop when `enable_cloud_actions` is opted in.
+    fn render_ec2_actions_card(&self, d: &InsightsData, cx: &Context<Self>) -> Option<Div> {
+        if !self.actions_enabled || cfg!(target_family = "wasm") {
+            return None;
+        }
+        let mut instances: Vec<(usize, &InventoryResource, &str, String)> = d
+            .resources
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.provider == "AWS" && r.resource_type == "ec2:instance")
+            .filter_map(|(i, r)| {
+                let id = actions::ec2_instance_id(&r.resource_id)?;
+                let region = r.region.as_deref()?.to_string();
+                Some((i, r, id, region))
+            })
+            .collect();
+        if instances.is_empty() {
+            return None;
+        }
+        instances.sort_by(|a, b| {
+            let cost = |idx: usize| d.report.resource_cost.get(idx).copied().unwrap_or(0.0);
+            cost(b.0).total_cmp(&cost(a.0)).then_with(|| a.2.cmp(b.2))
+        });
+
+        Some(
+            theme::card(cx)
+                .w_full()
+                .p_5()
+                .v_flex()
+                .gap_4()
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .child(theme::section_title(cx, tr!("actions.ec2_card_title")))
+                        .child(theme::caption(cx, tr!("actions.ec2_card_hint"))),
+                )
+                .child(
+                    div()
+                        .v_flex()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_4()
+                                .pb_2()
+                                .child(
+                                    theme::header_cell(cx, tr!("actions.col_instance"))
+                                        .flex_1()
+                                        .min_w_0(),
+                                )
+                                .child(theme::header_cell(cx, tr!("actions.col_state")).w_24())
+                                .child(theme::header_cell(cx, tr!("actions.field_region")).w_32())
+                                .child(
+                                    theme::header_cell(cx, tr!("insights.col_this_period"))
+                                        .w_24()
+                                        .text_right(),
+                                )
+                                .child(
+                                    theme::header_cell(cx, tr!("actions.col_action"))
+                                        .w_20()
+                                        .text_right(),
+                                ),
+                        )
+                        .children(instances.into_iter().map(|(i, r, instance_id, region)| {
+                            let label = r.name.clone().unwrap_or_else(|| instance_id.to_string());
+                            let state = self
+                                .ec2_live_states
+                                .get(instance_id)
+                                .cloned()
+                                .or_else(|| scanned_ec2_state(r))
+                                .unwrap_or_else(|| "unknown".to_string());
+                            let is_stopped = state == "stopped";
+                            let action = if is_stopped {
+                                Ec2PowerAction::Start
+                            } else {
+                                Ec2PowerAction::Stop
+                            };
+                            let action_label = if is_stopped {
+                                tr!("actions.btn_start")
+                            } else {
+                                tr!("actions.btn_stop")
+                            };
+                            let cost = d.report.resource_cost.get(i).copied().unwrap_or(0.0);
+                            let id_owned = instance_id.to_string();
+                            let region_for_click = region.clone();
+                            let state_color = match state.as_str() {
+                                "running" => theme::olive(cx),
+                                "stopped" => theme::text_muted(cx),
+                                _ => theme::warning_text(cx),
+                            };
+
+                            div()
+                                .w_full()
+                                .h_flex()
+                                .items_center()
+                                .gap_4()
+                                .py_2()
+                                .border_t_1()
+                                .border_color(theme::card_border(cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .v_flex()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::text_muted(cx))
+                                                .child(instance_id.to_string()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_24()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(state_color)
+                                        .child(state),
+                                )
+                                .child(
+                                    div()
+                                        .w_32()
+                                        .text_sm()
+                                        .text_color(theme::text_muted(cx))
+                                        .child(region),
+                                )
+                                .child(
+                                    div()
+                                        .w_24()
+                                        .text_right()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(if d.report.priced {
+                                            fmt::amount(cost, &d.currency)
+                                        } else {
+                                            "—".to_string()
+                                        }),
+                                )
+                                .child(
+                                    div().w_20().h_flex().justify_end().child(
+                                        Button::new(SharedString::from(format!(
+                                            "ec2-power-{instance_id}"
+                                        )))
+                                        .label(action_label)
+                                        .ghost()
+                                        .small()
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_ec2_action(
+                                                    region_for_click.clone(),
+                                                    id_owned.clone(),
+                                                    action,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    ),
+                                )
+                        })),
+                ),
+        )
+    }
+}
+
+/// Extract the EC2 state from a corkscrew scan's JSON `properties` blob, if present.
+fn scanned_ec2_state(resource: &InventoryResource) -> Option<String> {
+    let raw = resource.properties.as_deref()?;
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    value
+        .get("State")
+        .and_then(|s| s.get("Name"))
+        .and_then(|n| n.as_str())
+        .or_else(|| value.get("state").and_then(|s| s.as_str()))
+        .map(str::to_string)
 }
 
 /// One finding under an opened type group.
@@ -1634,6 +2212,9 @@ impl Render for InsightsView {
                     },
                     |el, step| el.child(self.render_progress(&step, cx)),
                 )
+                .when_some(self.action_outcome.as_ref(), |el, outcome| {
+                    el.child(self.render_message(cx, outcome))
+                })
                 .when_some(self.error.as_ref(), |el, error| {
                     el.child(self.render_message(cx, &Err(error.clone())))
                 })
@@ -1661,6 +2242,9 @@ impl Render for InsightsView {
                         .child(self.render_stats(d, cx))
                         .children(d.kinds.iter().map(|kind| self.render_kind(d, *kind, cx)))
                     }
+                })
+                .when_some(self.render_ec2_actions_card(d, cx), |el, card| {
+                    el.child(card)
                 })
                 .child(self.security.clone())
                 .children(

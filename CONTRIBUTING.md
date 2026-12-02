@@ -35,9 +35,9 @@ remove quarantine attributes or disable Gatekeeper as a troubleshooting step.
 
 ### Prerequisites
 
-- **Rust 1.95 or newer**, with `rustfmt` and `clippy`; current stable is
+- **Rust 1.100 or newer**, with `rustfmt` and `clippy`; current stable is
   recommended for development. The locked GPUI dependencies use
-  `std::hint::cold_path`, which requires Rust 1.95. CI uses `stable` for its
+  `str::trim_prefix`, which requires Rust 1.100. CI uses `stable` for its
   main checks and reads `Cargo.toml` for a separate, non-blocking MSRV check.
   The minimum-version check on Ubuntu does not validate Windows or macOS
   runtime compatibility.

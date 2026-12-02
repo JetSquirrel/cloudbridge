@@ -19,9 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version is out and links to its release page.
 
 ### Changed
-- **Built on GPUI Kit 0.10.0.** The interface framework moves up from 0.9.1,
-  in the app and the web demo alike; gpui-pre stays at 0.3.12. It brings
-  fixes to text input, tables, tooltips and accessibility.
+- **Built on GPUI Kit 0.12.0.** The interface framework moves up from 0.9.1,
+  in the app and the web demo alike, and gpui-pre from 0.3.12 to 0.3.15. It
+  brings fixes to text input, tables, tooltips and accessibility.
+- **Building from source needs Rust 1.100.** gpui-pre 0.3.15 uses
+  `str::trim_prefix`, stable since 1.100; the web demo's pinned nightly moves
+  to 2026-11-30 for the same reason.
 
 ## [0.10.0] - 2026-11-13
 

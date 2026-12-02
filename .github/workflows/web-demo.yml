@@ -28,7 +28,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-07-28
+          toolchain: nightly-2026-11-30
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
