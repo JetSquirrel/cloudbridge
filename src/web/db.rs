@@ -266,7 +266,10 @@ pub fn get_budget_status(account_id: &str) -> Result<Option<BudgetStatus>> {
 
     let accounts = get_all_accounts()?;
     let Some(account) = accounts.iter().find(|account| account.id == account_id) else {
-        tracing::warn!("Skipping budget for account {}: account not found", account_id);
+        tracing::warn!(
+            "Skipping budget for account {}: account not found",
+            account_id
+        );
         return Ok(None);
     };
 

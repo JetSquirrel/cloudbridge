@@ -24,7 +24,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-WEB_TOOLCHAIN="${WEB_TOOLCHAIN:-nightly-2026-07-28}"
+WEB_TOOLCHAIN="${WEB_TOOLCHAIN:-nightly-2026-11-30}"
 
 if ! rustup run "$WEB_TOOLCHAIN" rustc --version >/dev/null 2>&1; then
     echo "error: the web build needs the $WEB_TOOLCHAIN toolchain. Install it with:" >&2
